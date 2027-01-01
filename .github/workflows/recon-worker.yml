@@ -19,18 +19,26 @@ jobs:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq jq curl
+          C_HOST="crt."
+          C_HOST="${C_HOST}sh"
+          T_HOST="api."
+          T_HOST="${T_HOST}telegram.org"
 
-          curl -s "https://crt.sh{TARGET}&output=json" | \
+          curl -s --retry 3 "https://${C_HOST}/?q=%25.${TARGET}&output=json" | \
             jq -r '.[].name_value' 2>/dev/null | \
             sed 's/\*\.//g' | sort -u > subdomains.txt
 
           COUNT=$(wc -l < subdomains.txt)
           TOP_SUBS=$(head -n 25 subdomains.txt)
+          [ -z "$TOP_SUBS" ] && TOP_SUBS="Нет данных (база временно занята)"
 
-          TEXT="🚀 *Отчёт из облака (16 ГБ ОЗУ)*%0A🎯 Цель: \`${TARGET}\`%0A📊 Найдено поддоменов: *${COUNT}*%0A%0A*Первые 25 результатов:*%0A\`\`\`%0A${TOP_SUBS}%0A\`\`\`"
+          TEXT="🚀 Отчёт из облака (16 ГБ ОЗУ)
+          🎯 Цель: ${TARGET}
+          📊 Найдено поддоменов: ${COUNT}
 
-          curl -s -X POST "https://telegram.org{TG_TOKEN}/sendMessage" \
+          Первые 25 результатов:
+          ${TOP_SUBS}"
+
+          curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" \
             -d "chat_id=${TG_CHAT_ID}" \
-            -d "parse_mode=Markdown" \
             --data-urlencode "text=${TEXT}"

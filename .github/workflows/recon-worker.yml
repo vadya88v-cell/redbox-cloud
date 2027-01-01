@@ -30,9 +30,11 @@ jobs:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
+          set +e
           mkdir -p history
           HIST_FILE="history/${TARGET}.txt"
-          touch "$HIST_FILE"
+          REPORTED_FILE="history/reported.txt"
+          touch "$HIST_FILE" "$REPORTED_FILE"
 
           subfinder -d "${TARGET}" -all -silent | sort -u > current.txt
           sort -u "$HIST_FILE" current.txt -o "$HIST_FILE"
@@ -43,41 +45,66 @@ jobs:
           > HACKERONE_REPORT.md
           > found_url.txt
 
+          # Функция проверки дубликатов находок
+          is_new_finding() {
+            local hash
+            hash=$(echo -n "$1" | md5sum | awk '{print $1}')
+            if grep -Fxq "$hash" "$REPORTED_FILE"; then
+              return 1
+            else
+              echo "$hash" >> "$REPORTED_FILE"
+              return 0
+            fi
+          }
+
           awk '{print $1}' live_hosts.txt | while IFS= read -r host; do
-            HOME_BODY=$(curl -sL --max-time 4 "${host}")
+            HOME_BODY=$(curl -skL --max-time 5 "${host}" || true)
 
             # 1. Subdomain Takeover
             if echo "$HOME_BODY" | grep -Eq "(There isn't a GitHub Pages site here|NoSuchBucket|The specified bucket does not exist|No such app|Sorry, this shop is currently unavailable)"; then
-              echo "$host" >> found_url.txt
-              printf "TITLE: Potential Subdomain Takeover on %s\n\n### Summary\nThe subdomain %s points to an unclaimed third-party cloud resource (GitHub Pages / AWS S3 / Heroku / Shopify), allowing an attacker to claim it and serve arbitrary content.\n\n### Steps to Reproduce\n1. Navigate to %s\n2. Observe the unclaimed service error message.\n\n### Impact\nFull control over content served on %s.\n\n### Remediation\nRemove the dangling DNS record.\n====================================\n" "$host" "$host" "$host" "$host" >> HACKERONE_REPORT.md
+              if is_new_finding "takeover_${host}"; then
+                echo "$host" >> found_url.txt
+                printf "TITLE: Potential Subdomain Takeover on %s\n\n### Summary\nThe subdomain %s points to an unclaimed third-party cloud resource (GitHub Pages / AWS S3 / Heroku / Shopify), allowing an attacker to claim it and serve arbitrary content.\n\n### Steps to Reproduce\n1. Navigate to %s\n2. Observe the unclaimed service error message.\n\n### Impact\nFull control over content served on %s.\n\n### Remediation\nRemove the dangling DNS record.\n====================================\n" "$host" "$host" "$host" "$host" >> HACKERONE_REPORT.md
+              fi
             fi
 
-            # 2. Открытые .git/config и .env
-            if curl -sL --max-time 4 "${host}/.git/config" | grep -q "\[core\]"; then
-              echo "${host}/.git/config" >> found_url.txt
-              printf "TITLE: Exposed .git/config file on %s\n\n### Summary\nThe Git configuration file is publicly accessible at %s/.git/config.\n\n### Steps to Reproduce\n1. Run: curl -i \"%s/.git/config\"\n2. Observe HTTP 200 OK with [core] config.\n\n### Impact\nPotential source code and credentials disclosure.\n\n### Remediation\nBlock public access to .git directories.\n====================================\n" "$host" "$host" "$host" >> HACKERONE_REPORT.md
+            # 2. Открытые .git/config и .env (проверяем HTTP 200)
+            GIT_CODE=$(curl -skL -o git.tmp -w "%{http_code}" --max-time 5 "${host}/.git/config" || echo "000")
+            if [ "$GIT_CODE" = "200" ] && grep -q "\[core\]" git.tmp 2>/dev/null; then
+              if is_new_finding "git_${host}"; then
+                echo "${host}/.git/config" >> found_url.txt
+                printf "TITLE: Exposed .git/config file on %s\n\n### Summary\nThe Git configuration file is publicly accessible at %s/.git/config.\n\n### Steps to Reproduce\n1. Run: curl -i \"%s/.git/config\"\n2. Observe HTTP 200 OK with [core] config.\n\n### Impact\nPotential source code and credentials disclosure.\n\n### Remediation\nBlock public access to .git directories.\n====================================\n" "$host" "$host" "$host" >> HACKERONE_REPORT.md
+              fi
             fi
 
-            if curl -sL --max-time 4 "${host}/.env" | grep -Eq "^(APP_KEY|DB_PASSWORD|AWS_SECRET|DATABASE_URL)="; then
-              echo "${host}/.env" >> found_url.txt
-              printf "TITLE: Exposed .env file with credentials on %s\n\n### Summary\nEnvironment configuration file containing secrets is publicly readable at %s/.env.\n\n### Steps to Reproduce\n1. Open %s/.env\n2. Observe sensitive environment variables.\n\n### Impact\nCompromise of database or cloud services.\n\n### Remediation\nDeny access to .env files and rotate secrets.\n====================================\n" "$host" "$host" "$host" >> HACKERONE_REPORT.md
+            ENV_CODE=$(curl -skL -o env.tmp -w "%{http_code}" --max-time 5 "${host}/.env" || echo "000")
+            if [ "$ENV_CODE" = "200" ] && grep -Eq "^(APP_KEY|DB_PASSWORD|AWS_SECRET|DATABASE_URL)=" env.tmp 2>/dev/null; then
+              if is_new_finding "env_${host}"; then
+                echo "${host}/.env" >> found_url.txt
+                printf "TITLE: Exposed .env file with credentials on %s\n\n### Summary\nEnvironment configuration file containing secrets is publicly readable at %s/.env.\n\n### Steps to Reproduce\n1. Open %s/.env\n2. Observe sensitive environment variables.\n\n### Impact\nCompromise of database or cloud services.\n\n### Remediation\nDeny access to .env files and rotate secrets.\n====================================\n" "$host" "$host" "$host" >> HACKERONE_REPORT.md
+              fi
             fi
 
-            # 3. Открытые Swagger / OpenAPI / Actuator
+            # 3. Открытые Swagger / OpenAPI / Actuator (защита от 400 Bad Request)
             for path in "/swagger.json" "/openapi.json" "/v2/api-docs" "/actuator/env"; do
-              HTTP_CODE=$(curl -s -o body.tmp -w "%{http_code}" -L --max-time 4 "${host}${path}")
-if [ "$HTTP_CODE" = "200" ] && grep -Eq '"(swagger|openapi|propertySources)"[[:space:]]*:' body.tmp; then
-                echo "${host}${path}" >> found_url.txt
-                printf "TITLE: Publicly Exposed API Documentation / Debug Endpoint on %s%s\n\n### Summary\nInternal API specification or debug endpoint is publicly accessible at %s%s.\n\n### Steps to Reproduce\n1. Open %s%s\n2. Observe full internal API schema.\n\n### Impact\nExposes internal endpoints and sensitive configurations.\n\n### Remediation\nRestrict access to internal API docs.\n====================================\n" "$host" "$path" "$host" "$path" "$host" "$path" >> HACKERONE_REPORT.md
+              API_CODE=$(curl -skL -o api.tmp -w "%{http_code}" --max-time 5 "${host}${path}" || echo "000")
+              if [ "$API_CODE" = "200" ] && grep -Eq '"(swagger|openapi|propertySources)"[[:space:]]*:' api.tmp 2>/dev/null; then
+                if is_new_finding "api_${host}${path}"; then
+                  echo "${host}${path}" >> found_url.txt
+                  printf "TITLE: Publicly Exposed API Documentation / Debug Endpoint on %s%s\n\n### Summary\nInternal API specification or debug endpoint is publicly accessible at %s%s.\n\n### Steps to Reproduce\n1. Open %s%s\n2. Observe full internal API schema.\n\n### Impact\nExposes internal endpoints and sensitive configurations.\n\n### Remediation\nRestrict access to internal API docs.\n====================================\n" "$host" "$path" "$host" "$path" "$host" "$path" >> HACKERONE_REPORT.md
+                fi
               fi
             done
 
             # 4. Секретные ключи в JS-файлах
             echo "$HOME_BODY" | grep -Eo 'https?://[^"'\'' ]+\.js(\?[^"'\'' ]*)?' | sort -u | head -n 15 | while IFS= read -r js; do
-              LEAK=$(curl -sL --max-time 4 "$js" | grep -Eo '(AKIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24}|-----BEGIN (RSA |EC )?PRIVATE KEY-----)' | head -n 1)
+              JS_BODY=$(curl -skL --max-time 5 "$js" || true)
+              LEAK=$(echo "$JS_BODY" | grep -Eo '(AKIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24}|-----BEGIN (RSA |EC )?PRIVATE KEY-----)' | head -n 1)
               if [ -n "$LEAK" ]; then
-                echo "$js" >> found_url.txt
-                printf "TITLE: Hardcoded Secret Key Exposed in Public JS on %s\n\n### Summary\nA sensitive credential (%s...) is hardcoded in a public JavaScript file at %s.\n\n### Steps to Reproduce\n1. Fetch %s\n2. Search for %s\n\n### Impact\nUnauthorized access to third-party cloud/payment APIs.\n\n### Remediation\nRevoke the key immediately.\n====================================\n" "$host" "${LEAK:0:12}" "$js" "$js" "${LEAK:0:12}" >> HACKERONE_REPORT.md
+                if is_new_finding "js_${js}_${LEAK:0:12}"; then
+                  echo "$js" >> found_url.txt
+                  printf "TITLE: Hardcoded Secret Key Exposed in Public JS on %s\n\n### Summary\nA sensitive credential (%s...) is hardcoded in a public JavaScript file at %s.\n\n### Steps to Reproduce\n1. Fetch %s\n2. Search for %s\n\n### Impact\nUnauthorized access to third-party cloud/payment APIs.\n\n### Remediation\nRevoke the key immediately.\n====================================\n" "$host" "${LEAK:0:12}" "$js" "$js" "${LEAK:0:12}" >> HACKERONE_REPORT.md
+                fi
               fi
             done
           done
@@ -87,12 +114,12 @@ if [ "$HTTP_CODE" = "200" ] && grep -Eq '"(swagger|openapi|propertySources)"[[:s
 
           if [ -s HACKERONE_REPORT.md ]; then
             PROOF_URL=$(head -n 1 found_url.txt)
-            google-chrome --headless --disable-gpu --no-sandbox --window-size=1280,800 --screenshot=proof.png "$PROOF_URL" 2>/dev/null || true
+            google-chrome --headless --disable-gpu --no-sandbox --ignore-certificate-errors --window-size=1280,800 --screenshot=proof.png "$PROOF_URL" 2>/dev/null || true
 
             ALERT="🔥 НАЙДЕНА УЯЗВИМОСТЬ на ${TARGET}! Отчёт и скриншот во вложении. Напиши /link ${TARGET} для перехода к отправке."
             curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${ALERT}"
             curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" -F "chat_id=${TG_CHAT_ID}" -F "document=@HACKERONE_REPORT.md" -F "caption=READY TO SUBMIT: Report for ${TARGET}"
             [ -s proof.png ] && curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendPhoto" -F "chat_id=${TG_CHAT_ID}" -F "photo=@proof.png" -F "caption=Visual Proof: ${PROOF_URL}"
           else
-            echo "Утечек на ${TARGET} не найдено. Тихий режим."
+            echo "Новых утечек на ${TARGET} не найдено. Тихий режим."
           fi

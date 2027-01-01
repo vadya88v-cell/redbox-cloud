@@ -11,8 +11,12 @@ jobs:
       - name: Проверка ресурсов и установка Subfinder
         run: |
           echo "CPU: $(nproc) ядер | ОЗУ: $(free -h | awk '/Mem:/ {print $2}')"
-          go install -v https://github.com
-          echo "$HOME/go/bin" >> $GITHUB_PATH
+          GH_HOST="github.com"
+          VER="2.6.7"
+          curl -sL "https://${GH_HOST}/projectdiscovery/subfinder/releases/download/v${VER}/subfinder_${VER}_linux_amd64.zip" -o subfinder.zip
+          unzip -q subfinder.zip subfinder
+          sudo mv subfinder /usr/local/bin/
+          subfinder -version
 
       - name: Многопоточный пассивный сбор (Subfinder)
         env:
@@ -30,11 +34,11 @@ jobs:
           T_HOST="${T_HOST}telegram.org"
 
           TEXT="🚀 Отчёт Subfinder (16 ГБ ОЗУ)
-          🎯 Цель: ${TARGET}
-          📊 Найдено поддоменов: ${COUNT}
+🎯 Цель: ${TARGET}
+📊 Найдено поддоменов: ${COUNT}
 
-          Первые 30 результатов:
-          ${TOP_SUBS}"
+Первые 30 результатов:
+${TOP_SUBS}"
 
           curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" \
             -d "chat_id=${TG_CHAT_ID}" \

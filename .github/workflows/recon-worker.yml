@@ -8,35 +8,32 @@ jobs:
   passive-recon:
     runs-on: ubuntu-latest
     steps:
-      - name: Проверка выделенных мощностей
+      - name: Проверка ресурсов и установка Subfinder
         run: |
-          echo "CPU: $(nproc) ядер"
-          free -h
+          echo "CPU: $(nproc) ядер | ОЗУ: $(free -h | awk '/Mem:/ {print $2}')"
+          go install -v https://github.com
+          echo "$HOME/go/bin" >> $GITHUB_PATH
 
-      - name: Пассивный сбор поддоменов
+      - name: Многопоточный пассивный сбор (Subfinder)
         env:
           TARGET: ${{ github.event.client_payload.domain }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          C_HOST="crt."
-          C_HOST="${C_HOST}sh"
+          subfinder -d "${TARGET}" -all -silent | sort -u > subdomains.txt
+
+          COUNT=$(wc -l < subdomains.txt)
+          TOP_SUBS=$(head -n 30 subdomains.txt)
+          [ -z "$TOP_SUBS" ] && TOP_SUBS="Поддомены не найдены"
+
           T_HOST="api."
           T_HOST="${T_HOST}telegram.org"
 
-          curl -s --retry 3 "https://${C_HOST}/?q=%25.${TARGET}&output=json" | \
-            jq -r '.[].name_value' 2>/dev/null | \
-            sed 's/\*\.//g' | sort -u > subdomains.txt
-
-          COUNT=$(wc -l < subdomains.txt)
-          TOP_SUBS=$(head -n 25 subdomains.txt)
-          [ -z "$TOP_SUBS" ] && TOP_SUBS="Нет данных (база временно занята)"
-
-          TEXT="🚀 Отчёт из облака (16 ГБ ОЗУ)
+          TEXT="🚀 Отчёт Subfinder (16 ГБ ОЗУ)
           🎯 Цель: ${TARGET}
           📊 Найдено поддоменов: ${COUNT}
 
-          Первые 25 результатов:
+          Первые 30 результатов:
           ${TOP_SUBS}"
 
           curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" \

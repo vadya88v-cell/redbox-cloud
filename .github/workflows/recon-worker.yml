@@ -8,27 +8,51 @@ jobs:
   passive-recon:
     runs-on: ubuntu-latest
     steps:
-      - name: Check resources and install Subfinder
+      - name: Restore previous subdomains history
+        uses: actions/cache@v4
+        with:
+          path: history
+          key: recon-${{ github.event.client_payload.domain }}-${{ github.run_id }}
+          restore-keys: |
+            recon-${{ github.event.client_payload.domain }}-
+
+      - name: Install Subfinder
         run: |
-          echo "CPU: $(nproc) | RAM: $(free -h | awk '/Mem:/ {print $2}')"
           GH_HOST="github.com"
           VER="2.6.7"
           curl -sL "https://${GH_HOST}/projectdiscovery/subfinder/releases/download/v${VER}/subfinder_${VER}_linux_amd64.zip" -o subfinder.zip
           unzip -q subfinder.zip subfinder
           sudo mv subfinder /usr/local/bin/
-          subfinder -version
 
-      - name: Run Subfinder and send to Telegram
+      - name: Run Recon and Diff
         env:
           TARGET: ${{ github.event.client_payload.domain }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          subfinder -d "${TARGET}" -all -silent | sort -u > subdomains.txt
-          COUNT=$(wc -l < subdomains.txt)
-          TOP_SUBS=$(head -n 30 subdomains.txt)
-          [ -z "$TOP_SUBS" ] && TOP_SUBS="No subdomains found"
+          mkdir -p history
+          HIST_FILE="history/${TARGET}.txt"
+          touch "$HIST_FILE"
+
+          subfinder -d "${TARGET}" -all -silent | sort -u > current.txt
+          comm -13 "$HIST_FILE" current.txt > new_subs.txt
+          sort -u "$HIST_FILE" current.txt -o "$HIST_FILE"
+
+          TOTAL=$(wc -l < current.txt)
+          NEW_COUNT=$(wc -l < new_subs.txt)
+          NEW_LIST=$(head -n 25 new_subs.txt)
+          [ -z "$NEW_LIST" ] && NEW_LIST="No new subdomains since last run"
+
           T_HOST="api."
           T_HOST="${T_HOST}telegram.org"
-          MSG=$(printf "🚀 Subfinder Report (16GB RAM)\n🎯 Target: %s\n📊 Found: %s\n\n%s" "$TARGET" "$COUNT" "$TOP_SUBS")
+
+          MSG=$(printf "🚀 Recon Diff Report (16GB RAM)\n🎯 Target: %s\n📊 Total: %s | 🆕 New: %s\n\nNew subdomains:\n%s" "$TARGET" "$TOTAL" "$NEW_COUNT" "$NEW_LIST")
           curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${MSG}"
+
+          if [ -s current.txt ]; then
+            mv current.txt "${TARGET}_subdomains.txt"
+            curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" \
+              -F "chat_id=${TG_CHAT_ID}" \
+              -F "document=@${TARGET}_subdomains.txt" \
+              -F "caption=Full list for ${TARGET} (${TOTAL} domains)"
+          fi

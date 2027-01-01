@@ -8,9 +8,9 @@ jobs:
   passive-recon:
     runs-on: ubuntu-latest
     steps:
-      - name: Проверка ресурсов и установка Subfinder
+      - name: Check resources and install Subfinder
         run: |
-          echo "CPU: $(nproc) ядер | ОЗУ: $(free -h | awk '/Mem:/ {print $2}')"
+          echo "CPU: $(nproc) | RAM: $(free -h | awk '/Mem:/ {print $2}')"
           GH_HOST="github.com"
           VER="2.6.7"
           curl -sL "https://${GH_HOST}/projectdiscovery/subfinder/releases/download/v${VER}/subfinder_${VER}_linux_amd64.zip" -o subfinder.zip
@@ -18,28 +18,17 @@ jobs:
           sudo mv subfinder /usr/local/bin/
           subfinder -version
 
-      - name: Многопоточный пассивный сбор (Subfinder)
+      - name: Run Subfinder and send to Telegram
         env:
           TARGET: ${{ github.event.client_payload.domain }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
           subfinder -d "${TARGET}" -all -silent | sort -u > subdomains.txt
-
           COUNT=$(wc -l < subdomains.txt)
           TOP_SUBS=$(head -n 30 subdomains.txt)
-          [ -z "$TOP_SUBS" ] && TOP_SUBS="Поддомены не найдены"
-
+          [ -z "$TOP_SUBS" ] && TOP_SUBS="No subdomains found"
           T_HOST="api."
           T_HOST="${T_HOST}telegram.org"
-
-          TEXT="🚀 Отчёт Subfinder (16 ГБ ОЗУ)
-🎯 Цель: ${TARGET}
-📊 Найдено поддоменов: ${COUNT}
-
-Первые 30 результатов:
-${TOP_SUBS}"
-
-          curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" \
-            -d "chat_id=${TG_CHAT_ID}" \
-            --data-urlencode "text=${TEXT}"
+          MSG=$(printf "🚀 Subfinder Report (16GB RAM)\n🎯 Target: %s\n📊 Found: %s\n\n%s" "$TARGET" "$COUNT" "$TOP_SUBS")
+          curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${MSG}"

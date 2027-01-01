@@ -65,8 +65,8 @@ jobs:
 
             # 3. Открытые Swagger / OpenAPI / Actuator
             for path in "/swagger.json" "/openapi.json" "/v2/api-docs" "/actuator/env"; do
-              BODY=$(curl -sL --max-time 4 "${host}${path}")
-              if echo "$BODY" | grep -Eq '("swagger"|"openapi"|"propertySources")'; then
+              HTTP_CODE=$(curl -s -o body.tmp -w "%{http_code}" -L --max-time 4 "${host}${path}")
+if [ "$HTTP_CODE" = "200" ] && grep -Eq '"(swagger|openapi|propertySources)"[[:space:]]*:' body.tmp; then
                 echo "${host}${path}" >> found_url.txt
                 printf "TITLE: Publicly Exposed API Documentation / Debug Endpoint on %s%s\n\n### Summary\nInternal API specification or debug endpoint is publicly accessible at %s%s.\n\n### Steps to Reproduce\n1. Open %s%s\n2. Observe full internal API schema.\n\n### Impact\nExposes internal endpoints and sensitive configurations.\n\n### Remediation\nRestrict access to internal API docs.\n====================================\n" "$host" "$path" "$host" "$path" "$host" "$path" >> HACKERONE_REPORT.md
               fi

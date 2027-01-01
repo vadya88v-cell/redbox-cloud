@@ -116,16 +116,13 @@ jobs:
             done
           done
 
-          T_HOST="api."
+                   T_HOST="api."
           T_HOST="${T_HOST}telegram.org"
 
           if [ -s HACKERONE_REPORT.md ]; then
-            ALERT="🔥 НАЙДЕНА УЯЗВИМОСТЬ! Готовый отчёт для HackerOne во вложении (HACKERONE_REPORT.md). Проверь ссылку глазами и отправляй!"
+            ALERT="🔥 НАЙДЕНА УЯЗВИМОСТЬ на ${TARGET}! Готовый отчёт для HackerOne во вложении (HACKERONE_REPORT.md). Проверь ссылку глазами и отправляй!"
+            curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${ALERT}"
+            curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" -F "chat_id=${TG_CHAT_ID}" -F "document=@HACKERONE_REPORT.md" -F "caption=READY TO SUBMIT: Report for ${TARGET}"
           else
-            ALERT="✅ Проверка ${TARGET} завершена. Всего: ${TOTAL} | Новых: ${NEW_COUNT} | Живых: ${LIVE_COUNT}. Авто-утечек не найдено."
+            echo "Утечек на ${TARGET} не найдено. Тихий режим — уведомление в Telegram пропущено."
           fi
-
-          curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${ALERT}"
-
-          [ -s live_hosts.txt ] && curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" -F "chat_id=${TG_CHAT_ID}" -F "document=@live_hosts.txt" -F "caption=Live hosts for ${TARGET}"
-          [ -s HACKERONE_REPORT.md ] && curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" -F "chat_id=${TG_CHAT_ID}" -F "document=@HACKERONE_REPORT.md" -F "caption=READY TO SUBMIT: HackerOne Report for ${TARGET}"

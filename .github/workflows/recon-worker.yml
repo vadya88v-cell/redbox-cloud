@@ -16,15 +16,15 @@ jobs:
           restore-keys: |
             recon-${{ github.event.client_payload.domain }}-
 
-      - name: Install Subfinder
+      - name: Install Recon Tools
         run: |
           GH_HOST="github.com"
-          VER="2.6.7"
-          curl -sL "https://${GH_HOST}/projectdiscovery/subfinder/releases/download/v${VER}/subfinder_${VER}_linux_amd64.zip" -o subfinder.zip
-          unzip -q subfinder.zip subfinder
-          sudo mv subfinder /usr/local/bin/
+          curl -sL "https://${GH_HOST}/projectdiscovery/subfinder/releases/download/v2.6.7/subfinder_2.6.7_linux_amd64.zip" -o sf.zip
+          curl -sL "https://${GH_HOST}/projectdiscovery/httpx/releases/download/v1.6.10/httpx_1.6.10_linux_amd64.zip" -o hx.zip
+          unzip -q sf.zip subfinder && unzip -q hx.zip httpx
+          sudo mv subfinder httpx /usr/local/bin/
 
-      - name: Run Recon and Diff
+      - name: Run Recon, Diff and JS Analysis
         env:
           TARGET: ${{ github.event.client_payload.domain }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
@@ -40,19 +40,36 @@ jobs:
 
           TOTAL=$(wc -l < current.txt)
           NEW_COUNT=$(wc -l < new_subs.txt)
-          NEW_LIST=$(head -n 25 new_subs.txt)
-          [ -z "$NEW_LIST" ] && NEW_LIST="No new subdomains since last run"
 
+          # Проверяем живые веб-серверы среди новых (или первых 50) доменов в щадящем режиме
+          CHECK_LIST="new_subs.txt"
+          [ ! -s "$CHECK_LIST" ] && head -n 50 current.txt > check_sample.txt && CHECK_LIST="check_sample.txt"
+
+          httpx -l "$CHECK_LIST" -silent -rl 10 -title -status-code -o live_hosts.txt
+          LIVE_COUNT=$(wc -l < live_hosts.txt)
+
+          # Ищем ссылки на JS-файлы на живых страницах и вытаскиваем из них API-маршруты
+          awk '{print $1}' live_hosts.txt | head -n 30 | xargs -r -n 1 curl -sL --max-time 5 | \
+            grep -Eo 'https?://[^"'\'' ]+\.js(\?[^"'\'' ]*)?' | sort -u | head -n 40 > js_urls.txt
+
+          > js_findings.txt
+          while IFS= read -r js; do
+            curl -sL --max-time 5 "$js" | \
+              grep -Eo '("/api/[^"]+"|"/v[0-9]+/[^"]+"|"/admin[^"]*"|"/internal[^"]*"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{35})' | \
+              sort -u | sed "s|^|[$js] -> |" >> js_findings.txt
+          done < js_urls.txt
+
+          FIND_COUNT=$(wc -l < js_findings.txt)
           T_HOST="api."
           T_HOST="${T_HOST}telegram.org"
 
-          MSG=$(printf "🚀 Recon Diff Report (16GB RAM)\n🎯 Target: %s\n📊 Total: %s | 🆕 New: %s\n\nNew subdomains:\n%s" "$TARGET" "$TOTAL" "$NEW_COUNT" "$NEW_LIST")
+          MSG=$(printf "🚀 Recon + JS Report (16GB RAM)\n🎯 Target: %s\n📊 Total: %s | 🆕 New: %s | 🌐 Live: %s\n🔎 JS API/Secrets found: %s" "$TARGET" "$TOTAL" "$NEW_COUNT" "$LIVE_COUNT" "$FIND_COUNT")
           curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${MSG}"
 
-          if [ -s current.txt ]; then
-            mv current.txt "${TARGET}_subdomains.txt"
-            curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" \
-              -F "chat_id=${TG_CHAT_ID}" \
-              -F "document=@${TARGET}_subdomains.txt" \
-              -F "caption=Full list for ${TARGET} (${TOTAL} domains)"
+          if [ -s live_hosts.txt ]; then
+            curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" -F "chat_id=${TG_CHAT_ID}" -F "document=@live_hosts.txt" -F "caption=Live web hosts for ${TARGET}"
+          fi
+
+          if [ -s js_findings.txt ]; then
+            curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" -F "chat_id=${TG_CHAT_ID}" -F "document=@js_findings.txt" -F "caption=Hidden API & secrets in JS for ${TARGET}"
           fi

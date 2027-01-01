@@ -1,0 +1,36 @@
+name: RedBox Cloud Worker 16GB
+
+on:
+  repository_dispatch:
+    types: [scan-target]
+
+jobs:
+  passive-recon:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Проверка выделенных мощностей
+        run: |
+          echo "CPU: $(nproc) ядер"
+          free -h
+
+      - name: Пассивный сбор поддоменов
+        env:
+          TARGET: ${{ github.event.client_payload.domain }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq jq curl
+
+          curl -s "https://crt.sh{TARGET}&output=json" | \
+            jq -r '.[].name_value' 2>/dev/null | \
+            sed 's/\*\.//g' | sort -u > subdomains.txt
+
+          COUNT=$(wc -l < subdomains.txt)
+          TOP_SUBS=$(head -n 25 subdomains.txt)
+
+          TEXT="🚀 *Отчёт из облака (16 ГБ ОЗУ)*%0A🎯 Цель: \`${TARGET}\`%0A📊 Найдено поддоменов: *${COUNT}*%0A%0A*Первые 25 результатов:*%0A\`\`\`%0A${TOP_SUBS}%0A\`\`\`"
+
+          curl -s -X POST "https://telegram.org{TG_TOKEN}/sendMessage" \
+            -d "chat_id=${TG_CHAT_ID}" \
+            -d "parse_mode=Markdown" \
+            --data-urlencode "text=${TEXT}"

@@ -60,48 +60,180 @@ jobs:
             DOMAIN_ONLY=$(echo "$host" | sed 's|^https\?://||' | cut -d'/' -f1 | cut -d':' -f1)
             HOME_BODY=$(curl -skL --max-time 5 "${host}" || true)
 
-            # 1. Подтверждённый Subdomain Takeover (Страница ошибки + реальный CNAME)
+            # 1. Subdomain Takeover
             if echo "$HOME_BODY" | grep -Eq "(There isn't a GitHub Pages site here|NoSuchBucket|The specified bucket does not exist|No such app|Sorry, this shop is currently unavailable)"; then
               CNAME_VAL=$(dig +short CNAME "$DOMAIN_ONLY" | head -n 1)
               if echo "$CNAME_VAL" | grep -Eqi "(github\.io|amazonaws\.com|herokuapp\.com|myshopify\.com|azurewebsites\.net|cloudfront\.net)"; then
                 if is_new_finding "takeover_${host}"; then
                   echo "$host" >> found_url.txt
-                  printf "TITLE: Subdomain Takeover on %s (CNAME: %s)\n\n### Summary\nThe subdomain %s points to an unclaimed cloud resource (%s), allowing an attacker to claim it and serve arbitrary content.\n\n### Steps to Reproduce\n1. Run: dig CNAME %s -> returns %s\n2. Navigate to %s and observe the unclaimed service page.\n\n### Impact\nFull control over content served on %s.\n\n### Remediation\nRemove the dangling DNS CNAME record.\n====================================\n" "$host" "$CNAME_VAL" "$host" "$CNAME_VAL" "$DOMAIN_ONLY" "$CNAME_VAL" "$host" "$host" >> HACKERONE_REPORT.md
+                  cat << EOF >> HACKERONE_REPORT.md
+          ================ HACKERONE FORM FIELDS ================
+          Asset: ${DOMAIN_ONLY} (or *.${TARGET})
+          Weakness: Improper Access Control - Generic (CWE-284)
+          Severity: High (7.5 - 8.6)
+          Title: Subdomain Takeover on ${DOMAIN_ONLY} via Dangling CNAME (${CNAME_VAL})
+
+          ================ COPY TO "DESCRIPTION" ================
+          ## Summary:
+          The subdomain \`${DOMAIN_ONLY}\` has a dangling DNS CNAME record pointing to an unclaimed third-party cloud service (\`${CNAME_VAL}\`). Because the external resource is no longer claimed, an attacker can register it and serve arbitrary content under the legitimate \`${DOMAIN_ONLY}\` domain.
+
+          ## Steps To Reproduce:
+          1. Query the DNS CNAME record for \`${DOMAIN_ONLY}\` by running: \`dig CNAME ${DOMAIN_ONLY}\`
+          2. Observe that the record resolves to \`${CNAME_VAL}\`.
+          3. Navigate to \`${host}\` in a browser or via curl (\`curl -i "${host}"\`) and observe the unclaimed service error page.
+
+          ## Proof of Concept:
+          DNS lookup confirms \`${DOMAIN_ONLY}\` points to \`${CNAME_VAL}\`, and the HTTP response returns the provider's unclaimed resource error message, allowing immediate registration of the namespace on the provider's platform.
+
+          ## Recommended Fix:
+          Remove the dangling DNS CNAME record for \`${DOMAIN_ONLY}\` from your DNS zone configuration, or reclaim the corresponding resource on \`${CNAME_VAL}\`.
+
+          ## Supporting Material/References:
+          * \`proof.png\` — Screenshot showing the unclaimed service page at \`${host}\` (attached).
+
+          ================ COPY TO "IMPACT" =====================
+          ## Customer Impact:
+          Users visiting \`${host}\` can be served malicious content, phishing pages, or malware hosted on a trusted subdomain, leading to credential theft or session hijacking via cross-origin trust.
+
+          ## Business Impact:
+          An attacker gains full control over content served on \`${DOMAIN_ONLY}\`, resulting in severe brand reputation damage, phishing abuse under the organization's domain, and potential bypass of Same-Origin Policy or cookie scoping protections.
+          =======================================================
+
+          EOF
                 fi
               fi
             fi
 
-            # 2. Двойная проверка открытого .git (.git/config + .git/HEAD)
+            # 2. Exposed .git Repository
             GIT_CFG_CODE=$(curl -skL -o git_cfg.tmp -w "%{http_code}" --max-time 5 "${host}/.git/config" || echo "000")
             if [ "$GIT_CFG_CODE" = "200" ] && grep -q "\[core\]" git_cfg.tmp 2>/dev/null; then
               GIT_HEAD_CODE=$(curl -skL -o git_head.tmp -w "%{http_code}" --max-time 5 "${host}/.git/HEAD" || echo "000")
               if [ "$GIT_HEAD_CODE" = "200" ] && grep -q "ref: refs/" git_head.tmp 2>/dev/null; then
                 if is_new_finding "git_${host}"; then
                   echo "${host}/.git/config" >> found_url.txt
-                  printf "TITLE: Exposed .git Repository on %s\n\n### Summary\nThe Git repository metadata is publicly accessible at %s/.git/config and %s/.git/HEAD.\n\n### Steps to Reproduce\n1. Run: curl -i \"%s/.git/config\"\n2. Run: curl -i \"%s/.git/HEAD\"\n3. Observe HTTP 200 OK with repository structure.\n\n### Impact\nFull source code and hardcoded secrets disclosure.\n\n### Remediation\nBlock public access to .git directories on the web server.\n====================================\n" "$host" "$host" "$host" "$host" "$host" >> HACKERONE_REPORT.md
+                  cat << EOF >> HACKERONE_REPORT.md
+          ================ HACKERONE FORM FIELDS ================
+          Asset: ${DOMAIN_ONLY} (or *.${TARGET})
+          Weakness: Information Exposure Through Directory Listing / Exposure of Sensitive Information to an Unauthorized Actor (CWE-200)
+          Severity: High (7.5)
+          Title: Exposed .git Repository on ${DOMAIN_ONLY}
+
+          ================ COPY TO "DESCRIPTION" ================
+          ## Summary:
+          The \`.git\` version control directory is publicly accessible on \`${host}\`. Unauthenticated users can read repository metadata (\`/.git/config\`, \`/.git/HEAD\`) and reconstruct the application's source code and commit history.
+
+          ## Steps To Reproduce:
+          1. Send an HTTP GET request to \`${host}/.git/config\` (e.g., \`curl -i "${host}/.git/config"\`).
+          2. Send an HTTP GET request to \`${host}/.git/HEAD\` (e.g., \`curl -i "${host}/.git/HEAD"\`).
+          3. Observe HTTP 200 OK responses returning valid Git configuration and branch reference data.
+
+          ## Proof of Concept:
+          Both \`${host}/.git/config\` (containing \`[core]\` section) and \`${host}/.git/HEAD\` (containing \`ref: refs/...\`) are directly downloadable without authentication, allowing automated tools to dump the full repository.
+
+          ## Recommended Fix:
+          Configure the web server (Nginx/Apache/CDN) to deny all external HTTP requests to \`/.git\` and any hidden dot-files, and remove the \`.git\` folder from the public web root.
+
+          ## Supporting Material/References:
+          * \`proof.png\` — Screenshot of \`${host}/.git/config\` accessible publicly (attached).
+
+          ================ COPY TO "IMPACT" =====================
+          ## Customer Impact:
+          If the exposed repository contains backend logic, internal API endpoints, or customer data handling routines, attackers can identify deeper vulnerabilities affecting user data privacy.
+
+          ## Business Impact:
+          Full disclosure of proprietary source code, internal infrastructure architecture, and potentially hardcoded credentials or API keys stored in the current or historical Git commits.
+          =======================================================
+
+          EOF
                 fi
               fi
             fi
 
-            # 3. Боевой .env с непустыми значениями секретов (исключаем пустые шаблоны)
+            # 3. Exposed Live .env File
             ENV_CODE=$(curl -skL -o env.tmp -w "%{http_code}" --max-time 5 "${host}/.env" || echo "000")
             if [ "$ENV_CODE" = "200" ] && grep -Eq "^(APP_KEY|DB_PASSWORD|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET|DATABASE_URL)=.{6,}" env.tmp 2>/dev/null; then
               if ! grep -qi "<html" env.tmp 2>/dev/null; then
                 if is_new_finding "env_${host}"; then
                   echo "${host}/.env" >> found_url.txt
-                  printf "TITLE: Exposed .env File with Live Credentials on %s\n\n### Summary\nEnvironment configuration file containing active secrets is publicly readable at %s/.env.\n\n### Steps to Reproduce\n1. Open %s/.env\n2. Observe populated sensitive environment variables.\n\n### Impact\nCompromise of production database or cloud infrastructure.\n\n### Remediation\nRestrict access to .env files and rotate all exposed credentials.\n====================================\n" "$host" "$host" "$host" >> HACKERONE_REPORT.md
+                  cat << EOF >> HACKERONE_REPORT.md
+          ================ HACKERONE FORM FIELDS ================
+          Asset: ${DOMAIN_ONLY} (or *.${TARGET})
+          Weakness: Exposure of Sensitive Information to an Unauthorized Actor (CWE-200)
+          Severity: Critical (9.1 - 9.8)
+          Title: Publicly Accessible .env File Exposing Production Credentials on ${DOMAIN_ONLY}
+
+          ================ COPY TO "DESCRIPTION" ================
+          ## Summary:
+          The environment configuration file (\`.env\`) on \`${host}\` is publicly readable over HTTP/HTTPS and contains active, non-empty sensitive credentials (such as database passwords, application keys, or cloud API secrets).
+
+          ## Steps To Reproduce:
+          1. Navigate to \`${host}/.env\` in a browser or execute: \`curl -i "${host}/.env"\`
+          2. Observe the HTTP 200 OK response returning plaintext environment variables.
+          3. Confirm the presence of populated secret keys (e.g., \`APP_KEY\`, \`DB_PASSWORD\`, \`DATABASE_URL\`, or cloud/payment keys).
+
+          ## Proof of Concept:
+          Requesting \`${host}/.env\` directly exposes production environment secrets in plaintext without any authentication or access restrictions.
+
+          ## Recommended Fix:
+          Block public web access to \`.env\` and all dot-files at the web server / reverse proxy level immediately, move configuration files outside the public web root, and rotate all exposed secrets and passwords.
+
+          ## Supporting Material/References:
+          * \`proof.png\` — Screenshot showing the exposed \`.env\` contents at \`${host}/.env\` (attached).
+
+          ================ COPY TO "IMPACT" =====================
+          ## Customer Impact:
+          Unauthorized access to backend databases or application encryption keys allows attackers to read, modify, or exfiltrate sensitive customer records and compromise user sessions.
+
+          ## Business Impact:
+          Direct compromise of production databases, third-party cloud/payment integrations, and internal services, leading to severe data breach consequences, service disruption, and regulatory exposure.
+          =======================================================
+
+          EOF
                 fi
               fi
             fi
 
-            # 4. Критичные приватные ключи в JS (AWS Access Key, Stripe Live, Private Keys)
+            # 4. Hardcoded Critical Secret in JS
             echo "$HOME_BODY" | grep -Eo 'https?://[^"'\'' ]+\.js(\?[^"'\'' ]*)?' | sort -u | head -n 15 | while IFS= read -r js; do
               JS_BODY=$(curl -skL --max-time 5 "$js" || true)
               LEAK=$(echo "$JS_BODY" | grep -Eo '(AKIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24}|-----BEGIN (RSA |EC )?PRIVATE KEY-----)' | head -n 1)
               if [ -n "$LEAK" ]; then
                 if is_new_finding "js_${js}_${LEAK:0:12}"; then
                   echo "$js" >> found_url.txt
-                  printf "TITLE: Hardcoded Critical Secret Exposed in Public JS on %s\n\n### Summary\nA sensitive credential (%s...) is hardcoded in a public JavaScript file at %s.\n\n### Steps to Reproduce\n1. Fetch %s\n2. Search for %s\n\n### Impact\nUnauthorized access to cloud or payment infrastructure.\n\n### Remediation\nRevoke the exposed key immediately and remove it from client-side code.\n====================================\n" "$host" "${LEAK:0:12}" "$js" "$js" "${LEAK:0:12}" >> HACKERONE_REPORT.md
+                  cat << EOF >> HACKERONE_REPORT.md
+          ================ HACKERONE FORM FIELDS ================
+          Asset: ${DOMAIN_ONLY} (or *.${TARGET})
+          Weakness: Use of Hard-coded Credentials (CWE-798)
+          Severity: High / Critical (8.2 - 9.1)
+          Title: Hardcoded Critical Secret Exposed in Public JavaScript Bundle on ${DOMAIN_ONLY}
+
+          ================ COPY TO "DESCRIPTION" ================
+          ## Summary:
+          A sensitive cryptographic/API credential (prefix: \`${LEAK:0:12}...\`) is hardcoded inside a publicly accessible client-side JavaScript file hosted at \`${js}\`.
+
+          ## Steps To Reproduce:
+          1. Fetch the public JavaScript bundle by running: \`curl -s "${js}"\`
+          2. Search the response body for the leaked credential prefix \`${LEAK:0:12}\`.
+          3. Observe the plaintext secret embedded directly in the client-side code.
+
+          ## Proof of Concept:
+          Any unauthenticated visitor loading \`${host}\` or requesting \`${js}\` can extract the hardcoded secret (\`${LEAK:0:12}...\`) directly from the JavaScript source.
+
+          ## Recommended Fix:
+          Revoke and rotate the exposed credential immediately, remove all private API keys and secrets from client-side bundles, and proxy privileged requests through a secure backend service.
+
+          ## Supporting Material/References:
+          * \`proof.png\` — Screenshot of the public JS resource \`${js}\` (attached).
+
+          ================ COPY TO "IMPACT" =====================
+          ## Customer Impact:
+          Depending on the permissions of the exposed key, attackers could access customer billing records, cloud storage objects, or user data associated with the connected service.
+
+          ## Business Impact:
+          Unauthorized use of paid cloud or payment infrastructure, potential financial loss, and compromise of backend resources linked to the leaked credential.
+          =======================================================
+
+          EOF
                 fi
               fi
             done
@@ -114,9 +246,9 @@ jobs:
             PROOF_URL=$(head -n 1 found_url.txt)
             google-chrome --headless --disable-gpu --no-sandbox --ignore-certificate-errors --window-size=1280,800 --screenshot=proof.png "$PROOF_URL" 2>/dev/null || true
 
-            ALERT="🚨 ПОДТВЕРЖДЁННАЯ КРИТИЧНАЯ УЯЗВИМОСТЬ на ${TARGET}! Отчёт и скриншот во вложении. Напиши /link ${TARGET}"
+            ALERT="🚨 ПОДТВЕРЖДЁННАЯ КРИТИЧНАЯ УЯЗВИМОСТЬ на ${TARGET}! Отчёт по шаблону HackerOne и скриншот во вложении. Напиши /link ${TARGET}"
             curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${ALERT}"
-            curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" -F "chat_id=${TG_CHAT_ID}" -F "document=@HACKERONE_REPORT.md" -F "caption=HIGH CONFIDENCE REPORT: ${TARGET}"
+            curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" -F "chat_id=${TG_CHAT_ID}" -F "document=@HACKERONE_REPORT.md" -F "caption=HACKERONE REPORT: ${TARGET}"
             [ -s proof.png ] && curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendPhoto" -F "chat_id=${TG_CHAT_ID}" -F "photo=@proof.png" -F "caption=Visual Proof: ${PROOF_URL}"
           else
             echo "Подтверждённых критичных уязвимостей на ${TARGET} не найдено."

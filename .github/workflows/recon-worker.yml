@@ -69,7 +69,7 @@ jobs:
                   cat << EOF >> HACKERONE_REPORT.md
           ================ HACKERONE FORM FIELDS ================
           Asset: ${DOMAIN_ONLY} (or *.${TARGET})
-          Weakness: Improper Access Control - Generic (CWE-284)
+          Weakness: Improper Access Control - Generic (cwe-284) (or: Improper Authorization (cwe-285))
           Severity: High (7.5 - 8.6)
           Title: Subdomain Takeover on ${DOMAIN_ONLY} via Dangling CNAME (${CNAME_VAL})
 
@@ -114,7 +114,7 @@ jobs:
                   cat << EOF >> HACKERONE_REPORT.md
           ================ HACKERONE FORM FIELDS ================
           Asset: ${DOMAIN_ONLY} (or *.${TARGET})
-          Weakness: Information Exposure Through Directory Listing / Exposure of Sensitive Information to an Unauthorized Actor (CWE-200)
+          Weakness: File and Directory Information Exposure (cwe-538) (or: Information Disclosure (cwe-200))
           Severity: High (7.5)
           Title: Exposed .git Repository on ${DOMAIN_ONLY}
 
@@ -158,7 +158,7 @@ jobs:
                   cat << EOF >> HACKERONE_REPORT.md
           ================ HACKERONE FORM FIELDS ================
           Asset: ${DOMAIN_ONLY} (or *.${TARGET})
-          Weakness: Exposure of Sensitive Information to an Unauthorized Actor (CWE-200)
+          Weakness: Information Disclosure (cwe-200) (or: Cleartext Storage of Sensitive Information (cwe-312))
           Severity: Critical (9.1 - 9.8)
           Title: Publicly Accessible .env File Exposing Production Credentials on ${DOMAIN_ONLY}
 
@@ -203,7 +203,7 @@ jobs:
                   cat << EOF >> HACKERONE_REPORT.md
           ================ HACKERONE FORM FIELDS ================
           Asset: ${DOMAIN_ONLY} (or *.${TARGET})
-          Weakness: Use of Hard-coded Credentials (CWE-798)
+          Weakness: Use of Hard-coded Credentials (cwe-798) (or: Cleartext Storage of Sensitive Information (cwe-312))
           Severity: High / Critical (8.2 - 9.1)
           Title: Hardcoded Critical Secret Exposed in Public JavaScript Bundle on ${DOMAIN_ONLY}
 

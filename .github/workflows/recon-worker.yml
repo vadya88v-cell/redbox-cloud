@@ -44,6 +44,7 @@ jobs:
 
           > HACKERONE_REPORT.md
           > found_url.txt
+          > found_domains.txt
 
           is_new_finding() {
             local hash
@@ -66,6 +67,7 @@ jobs:
               if echo "$CNAME_VAL" | grep -Eqi "(github\.io|amazonaws\.com|herokuapp\.com|myshopify\.com|azurewebsites\.net|cloudfront\.net)"; then
                 if is_new_finding "takeover_${host}"; then
                   echo "$host" >> found_url.txt
+                  echo "$DOMAIN_ONLY" >> found_domains.txt
                   cat << EOF >> HACKERONE_REPORT.md
           ================ HACKERONE FORM FIELDS ================
           Asset: ${DOMAIN_ONLY} (or *.${TARGET})
@@ -109,8 +111,12 @@ jobs:
             if [ "$GIT_CFG_CODE" = "200" ] && grep -q "\[core\]" git_cfg.tmp 2>/dev/null; then
               GIT_HEAD_CODE=$(curl -skL -o git_head.tmp -w "%{http_code}" --max-time 5 "${host}/.git/HEAD" || echo "000")
               if [ "$GIT_HEAD_CODE" = "200" ] && grep -q "ref: refs/" git_head.tmp 2>/dev/null; then
-                if is_new_finding "git_${host}"; then
+                # Double-check after 2s to prevent transient false positives
+                sleep 2
+                RECHECK_CODE=$(curl -skL -o /dev/null -w "%{http_code}" --max-time 5 "${host}/.git/config" || echo "000")
+                if [ "$RECHECK_CODE" = "200" ] && is_new_finding "git_${host}"; then
                   echo "${host}/.git/config" >> found_url.txt
+                  echo "$DOMAIN_ONLY" >> found_domains.txt
                   cat << EOF >> HACKERONE_REPORT.md
           ================ HACKERONE FORM FIELDS ================
           Asset: ${DOMAIN_ONLY} (or *.${TARGET})
@@ -153,8 +159,12 @@ jobs:
             ENV_CODE=$(curl -skL -o env.tmp -w "%{http_code}" --max-time 5 "${host}/.env" || echo "000")
             if [ "$ENV_CODE" = "200" ] && grep -Eq "^(APP_KEY|DB_PASSWORD|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET|DATABASE_URL)=.{6,}" env.tmp 2>/dev/null; then
               if ! grep -qi "<html" env.tmp 2>/dev/null; then
-                if is_new_finding "env_${host}"; then
+                # Double-check after 2s
+                sleep 2
+                RECHECK_ENV=$(curl -skL -o /dev/null -w "%{http_code}" --max-time 5 "${host}/.env" || echo "000")
+                if [ "$RECHECK_ENV" = "200" ] && is_new_finding "env_${host}"; then
                   echo "${host}/.env" >> found_url.txt
+                  echo "$DOMAIN_ONLY" >> found_domains.txt
                   cat << EOF >> HACKERONE_REPORT.md
           ================ HACKERONE FORM FIELDS ================
           Asset: ${DOMAIN_ONLY} (or *.${TARGET})
@@ -200,6 +210,7 @@ jobs:
               if [ -n "$LEAK" ]; then
                 if is_new_finding "js_${js}_${LEAK:0:12}"; then
                   echo "$js" >> found_url.txt
+                  echo "$DOMAIN_ONLY" >> found_domains.txt
                   cat << EOF >> HACKERONE_REPORT.md
           ================ HACKERONE FORM FIELDS ================
           Asset: ${DOMAIN_ONLY} (or *.${TARGET})
@@ -244,11 +255,75 @@ jobs:
 
           if [ -s HACKERONE_REPORT.md ]; then
             PROOF_URL=$(head -n 1 found_url.txt)
+            FIRST_DOMAIN=$(head -n 1 found_domains.txt)
             google-chrome --headless --disable-gpu --no-sandbox --ignore-certificate-errors --window-size=1280,800 --screenshot=proof.png "$PROOF_URL" 2>/dev/null || true
 
-            ALERT="🚨 ПОДТВЕРЖДЁННАЯ КРИТИЧНАЯ УЯЗВИМОСТЬ на ${TARGET}! Отчёт по шаблону HackerOne и скриншот во вложении. Напиши /link ${TARGET}"
+            # Automatic In-Scope / Out-of-Scope Verification against HackerOne Bounty Data
+            D_HOST="raw.githubusercontent.com"
+            D_PATH="arkadiyt/bounty-targets-data/main/data/hackerone_data.json"
+            curl -sL "https://${D_HOST}/${D_PATH}" -o h1_data.json
+
+            SCOPE_VERDICT=$(python3 -c '
+          import json, sys
+
+          target = sys.argv[1].lower()
+          sub = sys.argv[2].lower()
+
+          try:
+              with open("h1_data.json", "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception:
+              print("⚠️ SCOPE: Не удалось загрузить базу H1 (проверь вручную)")
+              sys.exit(0)
+
+          matched_prog = None
+          in_scope_match = False
+          out_of_scope_match = False
+
+          for prog in data:
+              if not prog.get("offers_bounties"):
+                  continue
+              url = prog.get("url", "")
+              targets = prog.get("targets", {})
+              in_list = targets.get("in_scope", [])
+              out_list = targets.get("out_of_scope", [])
+
+              for item in in_list:
+                  ident = item.get("asset_identifier", "").lower().strip()
+                  if ident.startswith("*."):
+                      ident = ident[2:]
+                  if ident == target or ident == sub:
+                      matched_prog = url
+                      if item.get("eligible_for_bounty"):
+                          in_scope_match = True
+
+              if matched_prog == url:
+                  for item in out_list:
+                      ident = item.get("asset_identifier", "").lower().strip()
+                      if ident.startswith("*."):
+                          base = ident[2:]
+                          if sub == base or sub.endswith("." + base):
+                              out_of_scope_match = True
+                      elif ident == sub or sub in ident:
+                          out_of_scope_match = True
+                  break
+
+          if out_of_scope_match:
+              print(f"⛔ ВНИМАНИЕ: {sub} найден в OUT-OF-SCOPE программы ({matched_prog})! НЕ ОТПРАВЛЯТЬ!")
+          elif in_scope_match:
+              print(f"✅ IN-SCOPE ПОДТВЕРЖДЁН (Eligible for Bounty): {matched_prog}")
+          elif matched_prog:
+              print(f"⚠️ ВНИМАНИЕ: Актив найден в {matched_prog}, но статус Eligible не подтверждён (проверь вручную)")
+          else:
+              print(f"⚠️ SCOPE: Программа для {target} не найдена в кэше (проверь вручную)")
+          ' "$TARGET" "$FIRST_DOMAIN")
+
+            ALERT="🚨 ПОДТВЕРЖДЁННАЯ КРИТИЧНАЯ УЯЗВИМОСТЬ на ${FIRST_DOMAIN} (${TARGET})!
+          ${SCOPE_VERDICT}
+          Отчёт по шаблону HackerOne и скриншот во вложении. Напиши /link ${TARGET}"
+
             curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${ALERT}"
-            curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" -F "chat_id=${TG_CHAT_ID}" -F "document=@HACKERONE_REPORT.md" -F "caption=HACKERONE REPORT: ${TARGET}"
+            curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" -F "chat_id=${TG_CHAT_ID}" -F "document=@HACKERONE_REPORT.md" -F "caption=HACKERONE REPORT: ${FIRST_DOMAIN}"
             [ -s proof.png ] && curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendPhoto" -F "chat_id=${TG_CHAT_ID}" -F "photo=@proof.png" -F "caption=Visual Proof: ${PROOF_URL}"
           else
             echo "Подтверждённых критичных уязвимостей на ${TARGET} не найдено."

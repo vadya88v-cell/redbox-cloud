@@ -61,10 +61,10 @@ jobs:
             DOMAIN_ONLY=$(echo "$host" | sed 's|^https\?://||' | cut -d'/' -f1 | cut -d':' -f1)
             HOME_BODY=$(curl -skL --max-time 5 "${host}" || true)
 
-            # 1. Subdomain Takeover
-            if echo "$HOME_BODY" | grep -Eq "(There isn't a GitHub Pages site here|NoSuchBucket|The specified bucket does not exist|No such app|Sorry, this shop is currently unavailable)"; then
+            # 1. Subdomain Takeover (GitHub Pages, AWS S3, Heroku, Shopify, Azure, Fastly, Pantheon, Surge, ReadTheDocs)
+            if echo "$HOME_BODY" | grep -Eq "(There isn't a GitHub Pages site here|NoSuchBucket|The specified bucket does not exist|No such app|Sorry, this shop is currently unavailable|Fastly error: unknown domain|The gods are wise, but do not know of the site which you seek|project not found|There is no site here)"; then
               CNAME_VAL=$(dig +short CNAME "$DOMAIN_ONLY" | head -n 1)
-              if echo "$CNAME_VAL" | grep -Eqi "(github\.io|amazonaws\.com|herokuapp\.com|myshopify\.com|azurewebsites\.net|cloudfront\.net)"; then
+              if echo "$CNAME_VAL" | grep -Eqi "(github\.io|amazonaws\.com|herokuapp\.com|myshopify\.com|azurewebsites\.net|cloudfront\.net|fastly\.net|pantheonsite\.io|surge\.sh|readthedocs\.io)"; then
                 if is_new_finding "takeover_${host}"; then
                   echo "$host" >> found_url.txt
                   echo "$DOMAIN_ONLY" >> found_domains.txt
@@ -111,7 +111,6 @@ jobs:
             if [ "$GIT_CFG_CODE" = "200" ] && grep -q "\[core\]" git_cfg.tmp 2>/dev/null; then
               GIT_HEAD_CODE=$(curl -skL -o git_head.tmp -w "%{http_code}" --max-time 5 "${host}/.git/HEAD" || echo "000")
               if [ "$GIT_HEAD_CODE" = "200" ] && grep -q "ref: refs/" git_head.tmp 2>/dev/null; then
-                # Double-check after 2s to prevent transient false positives
                 sleep 2
                 RECHECK_CODE=$(curl -skL -o /dev/null -w "%{http_code}" --max-time 5 "${host}/.git/config" || echo "000")
                 if [ "$RECHECK_CODE" = "200" ] && is_new_finding "git_${host}"; then
@@ -155,11 +154,10 @@ jobs:
               fi
             fi
 
-            # 3. Exposed Live .env File
+            # 3. Exposed Live .env / AWS Credentials / Docker Compose Secrets
             ENV_CODE=$(curl -skL -o env.tmp -w "%{http_code}" --max-time 5 "${host}/.env" || echo "000")
             if [ "$ENV_CODE" = "200" ] && grep -Eq "^(APP_KEY|DB_PASSWORD|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET|DATABASE_URL)=.{6,}" env.tmp 2>/dev/null; then
               if ! grep -qi "<html" env.tmp 2>/dev/null; then
-                # Double-check after 2s
                 sleep 2
                 RECHECK_ENV=$(curl -skL -o /dev/null -w "%{http_code}" --max-time 5 "${host}/.env" || echo "000")
                 if [ "$RECHECK_ENV" = "200" ] && is_new_finding "env_${host}"; then
@@ -203,10 +201,54 @@ jobs:
               fi
             fi
 
-            # 4. Hardcoded Critical Secret in JS
+            # 3b. Exposed /.aws/credentials
+            AWS_CODE=$(curl -skL -o aws.tmp -w "%{http_code}" --max-time 5 "${host}/.aws/credentials" || echo "000")
+            if [ "$AWS_CODE" = "200" ] && grep -q "\[default\]" aws.tmp 2>/dev/null && grep -q "aws_secret_access_key" aws.tmp 2>/dev/null; then
+              if ! grep -qi "<html" aws.tmp 2>/dev/null; then
+                if is_new_finding "awscred_${host}"; then
+                  echo "${host}/.aws/credentials" >> found_url.txt
+                  echo "$DOMAIN_ONLY" >> found_domains.txt
+                  cat << EOF >> HACKERONE_REPORT.md
+          ================ HACKERONE FORM FIELDS ================
+          Asset: ${DOMAIN_ONLY} (or *.${TARGET})
+          Weakness: Information Disclosure (cwe-200) (or: Cleartext Storage of Sensitive Information (cwe-312))
+          Severity: Critical (9.1 - 9.8)
+          Title: Exposed AWS CLI Credentials File (/.aws/credentials) on ${DOMAIN_ONLY}
+
+          ================ COPY TO "DESCRIPTION" ================
+          ## Summary:
+          The AWS CLI configuration file (\`/.aws/credentials\`) on \`${host}\` is publicly accessible over HTTP/HTTPS and exposes plaintext \`aws_access_key_id\` and \`aws_secret_access_key\` values.
+
+          ## Steps To Reproduce:
+          1. Navigate to \`${host}/.aws/credentials\` or run: \`curl -i "${host}/.aws/credentials"\`
+          2. Observe the HTTP 200 OK response containing the \`[default]\` profile and secret access key.
+
+          ## Proof of Concept:
+          Direct unauthenticated HTTP GET request to \`${host}/.aws/credentials\` discloses active IAM credentials.
+
+          ## Recommended Fix:
+          Revoke the exposed IAM keys in AWS IAM immediately, remove \`.aws\` from the web server directory, and block access to all dot-files.
+
+          ## Supporting Material/References:
+          * \`proof.png\` — Screenshot of \`${host}/.aws/credentials\` (attached).
+
+          ================ COPY TO "IMPACT" =====================
+          ## Customer Impact:
+          Potential unauthorized access to S3 buckets, databases, or cloud storage containing user data.
+
+          ## Business Impact:
+          Full compromise of the associated AWS cloud environment, data exfiltration, and unauthorized resource consumption.
+          =======================================================
+
+          EOF
+                fi
+              fi
+            fi
+
+            # 4. Hardcoded Critical Secret in JS (AWS, Stripe, Private Keys, GitHub PAT, Slack, SendGrid)
             echo "$HOME_BODY" | grep -Eo 'https?://[^"'\'' ]+\.js(\?[^"'\'' ]*)?' | sort -u | head -n 15 | while IFS= read -r js; do
               JS_BODY=$(curl -skL --max-time 5 "$js" || true)
-              LEAK=$(echo "$JS_BODY" | grep -Eo '(AKIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24}|-----BEGIN (RSA |EC )?PRIVATE KEY-----)' | head -n 1)
+              LEAK=$(echo "$JS_BODY" | grep -Eo '(AKIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24}|-----BEGIN (RSA |EC )?PRIVATE KEY-----|ghp_[0-9a-zA-Z]{36}|github_pat_[0-9a-zA-Z_]{82}|xox[baprs]-[0-9a-zA-Z-]{10,48}|SG\.[0-9A-Za-z\-_]{22}\.[0-9A-Za-z\-_]{43})' | head -n 1)
               if [ -n "$LEAK" ]; then
                 if is_new_finding "js_${js}_${LEAK:0:12}"; then
                   echo "$js" >> found_url.txt
@@ -238,10 +280,10 @@ jobs:
 
           ================ COPY TO "IMPACT" =====================
           ## Customer Impact:
-          Depending on the permissions of the exposed key, attackers could access customer billing records, cloud storage objects, or user data associated with the connected service.
+          Depending on the permissions of the exposed key, attackers could access customer billing records, cloud storage objects, repositories, or user data associated with the connected service.
 
           ## Business Impact:
-          Unauthorized use of paid cloud or payment infrastructure, potential financial loss, and compromise of backend resources linked to the leaked credential.
+          Unauthorized access to source repositories, messaging workspaces, or paid cloud/payment infrastructure, resulting in data exposure and financial loss.
           =======================================================
 
           EOF

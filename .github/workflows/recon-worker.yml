@@ -24,7 +24,7 @@ jobs:
           unzip -q sf.zip subfinder && unzip -q hx.zip httpx
           sudo mv subfinder httpx /usr/local/bin/
 
-      - name: Deep Scan, Auto-Report & Visual Proof
+      - name: Strict High-Confidence Scan
         env:
           TARGET: ${{ github.event.client_payload.domain }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
@@ -45,7 +45,6 @@ jobs:
           > HACKERONE_REPORT.md
           > found_url.txt
 
-          # Функция проверки дубликатов находок
           is_new_finding() {
             local hash
             hash=$(echo -n "$1" | md5sum | awk '{print $1}')
@@ -58,52 +57,51 @@ jobs:
           }
 
           awk '{print $1}' live_hosts.txt | while IFS= read -r host; do
+            DOMAIN_ONLY=$(echo "$host" | sed 's|^https\?://||' | cut -d'/' -f1 | cut -d':' -f1)
             HOME_BODY=$(curl -skL --max-time 5 "${host}" || true)
 
-            # 1. Subdomain Takeover
+            # 1. Подтверждённый Subdomain Takeover (Страница ошибки + реальный CNAME)
             if echo "$HOME_BODY" | grep -Eq "(There isn't a GitHub Pages site here|NoSuchBucket|The specified bucket does not exist|No such app|Sorry, this shop is currently unavailable)"; then
-              if is_new_finding "takeover_${host}"; then
-                echo "$host" >> found_url.txt
-                printf "TITLE: Potential Subdomain Takeover on %s\n\n### Summary\nThe subdomain %s points to an unclaimed third-party cloud resource (GitHub Pages / AWS S3 / Heroku / Shopify), allowing an attacker to claim it and serve arbitrary content.\n\n### Steps to Reproduce\n1. Navigate to %s\n2. Observe the unclaimed service error message.\n\n### Impact\nFull control over content served on %s.\n\n### Remediation\nRemove the dangling DNS record.\n====================================\n" "$host" "$host" "$host" "$host" >> HACKERONE_REPORT.md
-              fi
-            fi
-
-            # 2. Открытые .git/config и .env (проверяем HTTP 200)
-            GIT_CODE=$(curl -skL -o git.tmp -w "%{http_code}" --max-time 5 "${host}/.git/config" || echo "000")
-            if [ "$GIT_CODE" = "200" ] && grep -q "\[core\]" git.tmp 2>/dev/null; then
-              if is_new_finding "git_${host}"; then
-                echo "${host}/.git/config" >> found_url.txt
-                printf "TITLE: Exposed .git/config file on %s\n\n### Summary\nThe Git configuration file is publicly accessible at %s/.git/config.\n\n### Steps to Reproduce\n1. Run: curl -i \"%s/.git/config\"\n2. Observe HTTP 200 OK with [core] config.\n\n### Impact\nPotential source code and credentials disclosure.\n\n### Remediation\nBlock public access to .git directories.\n====================================\n" "$host" "$host" "$host" >> HACKERONE_REPORT.md
-              fi
-            fi
-
-            ENV_CODE=$(curl -skL -o env.tmp -w "%{http_code}" --max-time 5 "${host}/.env" || echo "000")
-            if [ "$ENV_CODE" = "200" ] && grep -Eq "^(APP_KEY|DB_PASSWORD|AWS_SECRET|DATABASE_URL)=" env.tmp 2>/dev/null; then
-              if is_new_finding "env_${host}"; then
-                echo "${host}/.env" >> found_url.txt
-                printf "TITLE: Exposed .env file with credentials on %s\n\n### Summary\nEnvironment configuration file containing secrets is publicly readable at %s/.env.\n\n### Steps to Reproduce\n1. Open %s/.env\n2. Observe sensitive environment variables.\n\n### Impact\nCompromise of database or cloud services.\n\n### Remediation\nDeny access to .env files and rotate secrets.\n====================================\n" "$host" "$host" "$host" >> HACKERONE_REPORT.md
-              fi
-            fi
-
-            # 3. Открытые Swagger / OpenAPI / Actuator (защита от 400 Bad Request)
-            for path in "/swagger.json" "/openapi.json" "/v2/api-docs" "/actuator/env"; do
-              API_CODE=$(curl -skL -o api.tmp -w "%{http_code}" --max-time 5 "${host}${path}" || echo "000")
-              if [ "$API_CODE" = "200" ] && grep -Eq '"(swagger|openapi|propertySources)"[[:space:]]*:' api.tmp 2>/dev/null; then
-                if is_new_finding "api_${host}${path}"; then
-                  echo "${host}${path}" >> found_url.txt
-                  printf "TITLE: Publicly Exposed API Documentation / Debug Endpoint on %s%s\n\n### Summary\nInternal API specification or debug endpoint is publicly accessible at %s%s.\n\n### Steps to Reproduce\n1. Open %s%s\n2. Observe full internal API schema.\n\n### Impact\nExposes internal endpoints and sensitive configurations.\n\n### Remediation\nRestrict access to internal API docs.\n====================================\n" "$host" "$path" "$host" "$path" "$host" "$path" >> HACKERONE_REPORT.md
+              CNAME_VAL=$(dig +short CNAME "$DOMAIN_ONLY" | head -n 1)
+              if echo "$CNAME_VAL" | grep -Eqi "(github\.io|amazonaws\.com|herokuapp\.com|myshopify\.com|azurewebsites\.net|cloudfront\.net)"; then
+                if is_new_finding "takeover_${host}"; then
+                  echo "$host" >> found_url.txt
+                  printf "TITLE: Subdomain Takeover on %s (CNAME: %s)\n\n### Summary\nThe subdomain %s points to an unclaimed cloud resource (%s), allowing an attacker to claim it and serve arbitrary content.\n\n### Steps to Reproduce\n1. Run: dig CNAME %s -> returns %s\n2. Navigate to %s and observe the unclaimed service page.\n\n### Impact\nFull control over content served on %s.\n\n### Remediation\nRemove the dangling DNS CNAME record.\n====================================\n" "$host" "$CNAME_VAL" "$host" "$CNAME_VAL" "$DOMAIN_ONLY" "$CNAME_VAL" "$host" "$host" >> HACKERONE_REPORT.md
                 fi
               fi
-            done
+            fi
 
-            # 4. Секретные ключи в JS-файлах
+            # 2. Двойная проверка открытого .git (.git/config + .git/HEAD)
+            GIT_CFG_CODE=$(curl -skL -o git_cfg.tmp -w "%{http_code}" --max-time 5 "${host}/.git/config" || echo "000")
+            if [ "$GIT_CFG_CODE" = "200" ] && grep -q "\[core\]" git_cfg.tmp 2>/dev/null; then
+              GIT_HEAD_CODE=$(curl -skL -o git_head.tmp -w "%{http_code}" --max-time 5 "${host}/.git/HEAD" || echo "000")
+              if [ "$GIT_HEAD_CODE" = "200" ] && grep -q "ref: refs/" git_head.tmp 2>/dev/null; then
+                if is_new_finding "git_${host}"; then
+                  echo "${host}/.git/config" >> found_url.txt
+                  printf "TITLE: Exposed .git Repository on %s\n\n### Summary\nThe Git repository metadata is publicly accessible at %s/.git/config and %s/.git/HEAD.\n\n### Steps to Reproduce\n1. Run: curl -i \"%s/.git/config\"\n2. Run: curl -i \"%s/.git/HEAD\"\n3. Observe HTTP 200 OK with repository structure.\n\n### Impact\nFull source code and hardcoded secrets disclosure.\n\n### Remediation\nBlock public access to .git directories on the web server.\n====================================\n" "$host" "$host" "$host" "$host" "$host" >> HACKERONE_REPORT.md
+                fi
+              fi
+            fi
+
+            # 3. Боевой .env с непустыми значениями секретов (исключаем пустые шаблоны)
+            ENV_CODE=$(curl -skL -o env.tmp -w "%{http_code}" --max-time 5 "${host}/.env" || echo "000")
+            if [ "$ENV_CODE" = "200" ] && grep -Eq "^(APP_KEY|DB_PASSWORD|AWS_SECRET_ACCESS_KEY|STRIPE_SECRET|DATABASE_URL)=.{6,}" env.tmp 2>/dev/null; then
+              if ! grep -qi "<html" env.tmp 2>/dev/null; then
+                if is_new_finding "env_${host}"; then
+                  echo "${host}/.env" >> found_url.txt
+                  printf "TITLE: Exposed .env File with Live Credentials on %s\n\n### Summary\nEnvironment configuration file containing active secrets is publicly readable at %s/.env.\n\n### Steps to Reproduce\n1. Open %s/.env\n2. Observe populated sensitive environment variables.\n\n### Impact\nCompromise of production database or cloud infrastructure.\n\n### Remediation\nRestrict access to .env files and rotate all exposed credentials.\n====================================\n" "$host" "$host" "$host" >> HACKERONE_REPORT.md
+                fi
+              fi
+            fi
+
+            # 4. Критичные приватные ключи в JS (AWS Access Key, Stripe Live, Private Keys)
             echo "$HOME_BODY" | grep -Eo 'https?://[^"'\'' ]+\.js(\?[^"'\'' ]*)?' | sort -u | head -n 15 | while IFS= read -r js; do
               JS_BODY=$(curl -skL --max-time 5 "$js" || true)
               LEAK=$(echo "$JS_BODY" | grep -Eo '(AKIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24}|-----BEGIN (RSA |EC )?PRIVATE KEY-----)' | head -n 1)
               if [ -n "$LEAK" ]; then
                 if is_new_finding "js_${js}_${LEAK:0:12}"; then
                   echo "$js" >> found_url.txt
-                  printf "TITLE: Hardcoded Secret Key Exposed in Public JS on %s\n\n### Summary\nA sensitive credential (%s...) is hardcoded in a public JavaScript file at %s.\n\n### Steps to Reproduce\n1. Fetch %s\n2. Search for %s\n\n### Impact\nUnauthorized access to third-party cloud/payment APIs.\n\n### Remediation\nRevoke the key immediately.\n====================================\n" "$host" "${LEAK:0:12}" "$js" "$js" "${LEAK:0:12}" >> HACKERONE_REPORT.md
+                  printf "TITLE: Hardcoded Critical Secret Exposed in Public JS on %s\n\n### Summary\nA sensitive credential (%s...) is hardcoded in a public JavaScript file at %s.\n\n### Steps to Reproduce\n1. Fetch %s\n2. Search for %s\n\n### Impact\nUnauthorized access to cloud or payment infrastructure.\n\n### Remediation\nRevoke the exposed key immediately and remove it from client-side code.\n====================================\n" "$host" "${LEAK:0:12}" "$js" "$js" "${LEAK:0:12}" >> HACKERONE_REPORT.md
                 fi
               fi
             done
@@ -116,10 +114,10 @@ jobs:
             PROOF_URL=$(head -n 1 found_url.txt)
             google-chrome --headless --disable-gpu --no-sandbox --ignore-certificate-errors --window-size=1280,800 --screenshot=proof.png "$PROOF_URL" 2>/dev/null || true
 
-            ALERT="🔥 НАЙДЕНА УЯЗВИМОСТЬ на ${TARGET}! Отчёт и скриншот во вложении. Напиши /link ${TARGET} для перехода к отправке."
+            ALERT="🚨 ПОДТВЕРЖДЁННАЯ КРИТИЧНАЯ УЯЗВИМОСТЬ на ${TARGET}! Отчёт и скриншот во вложении. Напиши /link ${TARGET}"
             curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendMessage" -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${ALERT}"
-            curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" -F "chat_id=${TG_CHAT_ID}" -F "document=@HACKERONE_REPORT.md" -F "caption=READY TO SUBMIT: Report for ${TARGET}"
+            curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendDocument" -F "chat_id=${TG_CHAT_ID}" -F "document=@HACKERONE_REPORT.md" -F "caption=HIGH CONFIDENCE REPORT: ${TARGET}"
             [ -s proof.png ] && curl -s -X POST "https://${T_HOST}/bot${TG_TOKEN}/sendPhoto" -F "chat_id=${TG_CHAT_ID}" -F "photo=@proof.png" -F "caption=Visual Proof: ${PROOF_URL}"
           else
-            echo "Новых утечек на ${TARGET} не найдено. Тихий режим."
+            echo "Подтверждённых критичных уязвимостей на ${TARGET} не найдено."
           fi
